@@ -30,11 +30,22 @@
 char LICENSE[] SEC("license") = "GPL";
 
 // PROC hierarchy (101-> are created for each session):
+//
+// Legacy OpenSSH (pre-9.8):
 // PID    PARENT PID      Proc
-// 100      1              sshd
-// 101      100            pt master
-// 102      101            pt slave
+// 100      1              sshd (main daemon)
+// 101      100            sshd pt master (PTM)
+// 102      101            sshd pt slave (PTS)
 // 103      102            sh/bash or whatever
+//
+// OpenSSH 9.8+ with sshd-session:
+// PID    PARENT PID      Proc
+// 100      1              sshd (main daemon)
+// 101      1 or 100       sshd-session pt master (PTM)
+// 102      101            sshd-session pt slave (PTS)
+// 103      102            sh/bash or whatever
+//
+// Note: sshd-session may have ppid=1 because it's exec'd rather than forked
 
 // Swap these defines out for debugging.  Logs can be seen with:
 // sudo cat /sys/kernel/debug/tracing/trace_pipe
