@@ -102,7 +102,7 @@ struct read_buffer_map {
 struct {
   __uint(type, BPF_MAP_TYPE_LRU_HASH);
   __uint(max_entries, MAX_CONNECTIONS);
-  __type(key, u32);
+  __type(key, u64);
   __type(value, struct read_buffer_map);
 } connections_read_mapping SEC(".maps");
 
@@ -773,6 +773,7 @@ int sys_enter_read(struct trace_event_raw_sys_enter* ctx) {
     return 1;
 
   // If we are here, we are an SSHD process. Safe to do the heavy logic.
+  u64 pid_tgid = bpf_get_current_pid_tgid();
   u32 parent_tgid = get_parent_pid() >> 32;
   struct connection* conn = bpf_map_lookup_elem(&connections, &parent_tgid);
 
@@ -786,7 +787,7 @@ int sys_enter_read(struct trace_event_raw_sys_enter* ctx) {
       readmap.fd = fd;
       readmap.data_ptr = (void*) ctx->args[1];
 
-      bpf_map_update_elem(&connections_read_mapping, &parent_tgid, &readmap, BPF_ANY);
+      bpf_map_update_elem(&connections_read_mapping, &pid_tgid, &readmap, BPF_ANY);
     }
   }
 
@@ -795,6 +796,14 @@ int sys_enter_read(struct trace_event_raw_sys_enter* ctx) {
 
 SEC("tracepoint/syscalls/sys_exit_read")
 int sys_exit_read(struct trace_event_raw_sys_exit* ctx) {
+  u64 pid_tgid = bpf_get_current_pid_tgid();
+  struct read_buffer_map* readmap_ptr = bpf_map_lookup_elem(&connections_read_mapping, &pid_tgid);
+  if (readmap_ptr == NULL)
+    return 0;
+
+  struct read_buffer_map readmap = *readmap_ptr;
+  bpf_map_delete_elem(&connections_read_mapping, &pid_tgid);
+
   // Fast Cache Check
   if (!is_sshd_process())
     return 1;
@@ -804,9 +813,7 @@ int sys_exit_read(struct trace_event_raw_sys_exit* ctx) {
   // We want to catch the pts process which pipes all reads out to the /dev/ptsx fd
   u32 parent_tgid = get_parent_pid() >> 32;
 
-  struct read_buffer_map* readmap = bpf_map_lookup_elem(&connections_read_mapping, &parent_tgid);
-
-  if (readmap != NULL && readmap->data_ptr != NULL && ret > 0) {
+  if (readmap.data_ptr != NULL && ret > 0) {
 
     struct connection* conn = bpf_map_lookup_elem(&connections, &parent_tgid);
     if (conn == NULL)
@@ -826,13 +833,12 @@ int sys_exit_read(struct trace_event_raw_sys_exit* ctx) {
     e->ptm_pid = parent_tgid;
 
     // Not a CORE read, but I think it is ok because readmap struct is defined in this code
-    bpf_probe_read_user(e->terminal_data, ret & (CONNECTION_READ_BUFFER_BYTES - 1), readmap->data_ptr);
+    bpf_probe_read_user(e->terminal_data, ret & (CONNECTION_READ_BUFFER_BYTES - 1), readmap.data_ptr);
 
     // Set the last char of the string to 0 in case it wasn't set.
     e->terminal_data[ret & (CONNECTION_READ_BUFFER_BYTES - 1)] = '\0';
     log_printk("sys_enter_readz exit ret %d %s", ret, e->terminal_data);
 
-    bpf_map_delete_elem(&connections_read_mapping, &parent_tgid);
     // e.pts_pid = pid_tgid;
     // e.bash_pid = child_tgid;
     // e.ptm_pid = get_parent_pid() >> 32;
